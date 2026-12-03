@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from typing import Any
 
 import voluptuous as vol
@@ -58,6 +59,23 @@ STEP_AUTH_SCHEMA = vol.Schema(
 STEP_RECONFIGURE_SCHEMA = vol.Schema({vol.Required(CONF_HOST): str})
 
 
+async def _async_disconnect_devices(devices: Iterable[Device]) -> None:
+    """Close temporary python-kasa connections created by config flows."""
+    disconnected: set[int] = set()
+    for device in devices:
+        if id(device) in disconnected:
+            continue
+        disconnected.add(id(device))
+        try:
+            await device.disconnect()
+        except Exception:  # noqa: BLE001 - cleanup must not mask the flow result.
+            _LOGGER.debug(
+                "Could not disconnect temporary Tapo device %s",
+                getattr(device, "host", "<unknown>"),
+                exc_info=True,
+            )
+
+
 class TapoHubConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Tapo Hub."""
 
@@ -72,7 +90,7 @@ class TapoHubConfigFlow(ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         """Initialize the config flow."""
         self._credentials: Credentials | None = None
-        self._discovered: dict[str, Device] = {}
+        self._discovered: dict[str, str] = {}
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -90,6 +108,7 @@ class TapoHubConfigFlow(ConfigFlow, domain=DOMAIN):
                 return await self._async_start_discovery(credentials)
 
             self._async_abort_entries_match({CONF_HOST: host})
+            device = None
             try:
                 device = await Discover.discover_single(
                     host,
@@ -98,15 +117,16 @@ class TapoHubConfigFlow(ConfigFlow, domain=DOMAIN):
                     timeout=CONNECT_TIMEOUT,
                 )
                 await device.update()
-            except AuthenticationError:
-                errors["base"] = "invalid_auth"
-            except (KasaException, KasaTimeoutError):
-                errors["base"] = "cannot_connect"
-            else:
                 if device.device_type is not Device.Type.Hub:
                     errors["base"] = "not_a_hub"
                 else:
                     return await self._async_create_entry(device, credentials)
+            except AuthenticationError:
+                errors["base"] = "invalid_auth"
+            except (KasaException, KasaTimeoutError):
+                errors["base"] = "cannot_connect"
+            finally:
+                await _async_disconnect_devices([device] if device is not None else [])
 
         return self.async_show_form(
             step_id="user", data_schema=STEP_USER_SCHEMA, errors=errors
@@ -121,14 +141,18 @@ class TapoHubConfigFlow(ConfigFlow, domain=DOMAIN):
             discovery_timeout=DISCOVERY_TIMEOUT,
             timeout=CONNECT_TIMEOUT,
         )
-        configured_hosts = {
-            entry.data[CONF_HOST] for entry in self._async_current_entries()
-        }
-        self._discovered = {
-            ip: device
-            for ip, device in found.items()
-            if device.device_type is Device.Type.Hub and ip not in configured_hosts
-        }
+        try:
+            configured_hosts = {
+                entry.data[CONF_HOST] for entry in self._async_current_entries()
+            }
+            self._discovered = {
+                ip: f"{device.alias or device.model} ({ip})"
+                for ip, device in found.items()
+                if device.device_type is Device.Type.Hub and ip not in configured_hosts
+            }
+        finally:
+            # Do not keep open sessions while the user is choosing a device.
+            await _async_disconnect_devices(found.values())
         self._credentials = credentials
 
         if not self._discovered:
@@ -141,18 +165,24 @@ class TapoHubConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Let the user choose among broadcast-discovered hubs."""
         if user_input is not None:
-            device = self._discovered[user_input[CONF_HOST]]
+            host = user_input[CONF_HOST]
             assert self._credentials is not None
+            device = None
             try:
+                device = await Discover.discover_single(
+                    host,
+                    credentials=self._credentials,
+                    discovery_timeout=DISCOVERY_TIMEOUT,
+                    timeout=CONNECT_TIMEOUT,
+                )
                 await device.update()
-            except (AuthenticationError, KasaException):
+                return await self._async_create_entry(device, self._credentials)
+            except (AuthenticationError, KasaException, KasaTimeoutError):
                 return self.async_abort(reason="cannot_connect")
-            return await self._async_create_entry(device, self._credentials)
+            finally:
+                await _async_disconnect_devices([device] if device is not None else [])
 
-        choices = {
-            ip: f"{device.alias or device.model} ({ip})"
-            for ip, device in self._discovered.items()
-        }
+        choices = dict(self._discovered)
         return self.async_show_form(
             step_id="pick_device",
             data_schema=vol.Schema({vol.Required(CONF_HOST): vol.In(choices)}),
@@ -205,13 +235,9 @@ class TapoHubConfigFlow(ConfigFlow, domain=DOMAIN):
                 config.connection_type = Device.ConnectionParameters.from_dict(
                     conn_params
                 )
+            device = None
             try:
                 device = await Device.connect(config=config)
-            except AuthenticationError:
-                errors["base"] = "invalid_auth"
-            except (KasaException, KasaTimeoutError):
-                errors["base"] = "cannot_connect"
-            else:
                 updates: dict[str, Any] = {
                     CONF_USERNAME: credentials.username,
                     CONF_PASSWORD: credentials.password,
@@ -221,6 +247,12 @@ class TapoHubConfigFlow(ConfigFlow, domain=DOMAIN):
                 return self.async_update_reload_and_abort(
                     reauth_entry, data={**reauth_entry.data, **updates}
                 )
+            except AuthenticationError:
+                errors["base"] = "invalid_auth"
+            except (KasaException, KasaTimeoutError):
+                errors["base"] = "cannot_connect"
+            finally:
+                await _async_disconnect_devices([device] if device is not None else [])
 
         return self.async_show_form(
             step_id="reauth_confirm", data_schema=STEP_AUTH_SCHEMA, errors=errors
@@ -239,6 +271,7 @@ class TapoHubConfigFlow(ConfigFlow, domain=DOMAIN):
                 reconfigure_entry.data[CONF_USERNAME],
                 reconfigure_entry.data[CONF_PASSWORD],
             )
+            device = None
             try:
                 device = await Discover.discover_single(
                     host,
@@ -247,11 +280,6 @@ class TapoHubConfigFlow(ConfigFlow, domain=DOMAIN):
                     timeout=CONNECT_TIMEOUT,
                 )
                 await device.update()
-            except AuthenticationError:
-                errors["base"] = "invalid_auth"
-            except (KasaException, KasaTimeoutError):
-                errors["base"] = "cannot_connect"
-            else:
                 if device.device_id != reconfigure_entry.unique_id:
                     errors["base"] = "unexpected_device"
                 else:
@@ -265,6 +293,12 @@ class TapoHubConfigFlow(ConfigFlow, domain=DOMAIN):
                             ),
                         },
                     )
+            except AuthenticationError:
+                errors["base"] = "invalid_auth"
+            except (KasaException, KasaTimeoutError):
+                errors["base"] = "cannot_connect"
+            finally:
+                await _async_disconnect_devices([device] if device is not None else [])
 
         return self.async_show_form(
             step_id="reconfigure",
