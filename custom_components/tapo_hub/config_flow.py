@@ -175,7 +175,11 @@ class TapoHubConfigFlow(ConfigFlow, domain=DOMAIN):
                     discovery_timeout=DISCOVERY_TIMEOUT,
                     timeout=CONNECT_TIMEOUT,
                 )
+                if device is None:
+                    return self.async_abort(reason="cannot_connect")
                 await device.update()
+                if device.device_type is not Device.Type.Hub:
+                    return self.async_abort(reason="not_a_hub")
                 return await self._async_create_entry(device, self._credentials)
             except (AuthenticationError, KasaException, KasaTimeoutError):
                 return self.async_abort(reason="cannot_connect")
