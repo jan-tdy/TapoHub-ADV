@@ -119,3 +119,77 @@ async def test_user_flow_rejects_non_hub_device(hass):
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "not_a_hub"}
     hub.disconnect.assert_awaited_once()
+
+
+async def test_pick_device_missing_after_scan(hass):
+    """A device disappearing before selection aborts cleanly."""
+    hub = make_hub_with_child()
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+
+    with patch(
+        "custom_components.tapo_hub.config_flow.Discover.discover",
+        AsyncMock(return_value={hub.host: hub}),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_HOST: "",
+                CONF_USERNAME: "user@example.com",
+                CONF_PASSWORD: "hunter2",
+            },
+        )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "pick_device"
+    hub.disconnect.assert_awaited_once()
+
+    with patch(
+        "custom_components.tapo_hub.config_flow.Discover.discover_single",
+        AsyncMock(return_value=None),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_HOST: hub.host}
+        )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "cannot_connect"
+
+
+async def test_pick_device_rejects_reassigned_non_hub(hass):
+    """A host reassigned to a non-hub cannot be saved as a hub."""
+    from kasa import DeviceType  # noqa: PLC0415
+
+    scanned_hub = make_hub_with_child()
+    reassigned_device = make_hub_with_child()
+    reassigned_device.device_type = DeviceType.Plug
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+
+    with patch(
+        "custom_components.tapo_hub.config_flow.Discover.discover",
+        AsyncMock(return_value={scanned_hub.host: scanned_hub}),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_HOST: "",
+                CONF_USERNAME: "user@example.com",
+                CONF_PASSWORD: "hunter2",
+            },
+        )
+
+    assert result["type"] is FlowResultType.FORM
+    with patch(
+        "custom_components.tapo_hub.config_flow.Discover.discover_single",
+        AsyncMock(return_value=reassigned_device),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_HOST: scanned_hub.host}
+        )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "not_a_hub"
+    reassigned_device.disconnect.assert_awaited_once()
