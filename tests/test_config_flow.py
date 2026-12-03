@@ -42,6 +42,7 @@ async def test_user_flow_success(hass):
     assert result["title"] == hub.alias
     assert result["data"][CONF_HOST] == hub.host
     assert result["data"][CONF_CONNECTION_PARAMETERS]
+    hub.disconnect.assert_awaited_once()
     await hass.async_block_till_done()
 
 
@@ -117,3 +118,4 @@ async def test_user_flow_rejects_non_hub_device(hass):
 
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "not_a_hub"}
+    hub.disconnect.assert_awaited_once()
