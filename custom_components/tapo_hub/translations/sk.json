@@ -29,6 +29,14 @@
         "data": {
           "host": "Host (IP adresa)"
         }
+      },
+      "dhcp_confirm": {
+        "title": "Nastaviť nájdený Tapo Hub",
+        "description": "Na adrese {host} bol nájdený Tapo Hub. Na nastavenie zadajte e-mail a heslo účtu TP-Link.",
+        "data": {
+          "username": "E-mail TP-Link účtu",
+          "password": "Heslo TP-Link účtu"
+        }
       }
     },
     "error": {

@@ -29,6 +29,14 @@
         "data": {
           "host": "Host (IP address)"
         }
+      },
+      "dhcp_confirm": {
+        "title": "Set up the discovered Tapo Hub",
+        "description": "A Tapo Hub was found at {host}. Enter your TP-Link account email and password to set it up.",
+        "data": {
+          "username": "TP-Link account email",
+          "password": "TP-Link account password"
+        }
       }
     },
     "error": {
