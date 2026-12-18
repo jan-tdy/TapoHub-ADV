@@ -16,6 +16,8 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import callback
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 from kasa import (
     AuthenticationError,
     Credentials,
@@ -91,6 +93,74 @@ class TapoHubConfigFlow(ConfigFlow, domain=DOMAIN):
         """Initialize the config flow."""
         self._credentials: Credentials | None = None
         self._discovered: dict[str, str] = {}
+        self._discovered_host: str | None = None
+
+    async def async_step_dhcp(
+        self, discovery_info: DhcpServiceInfo
+    ) -> ConfigFlowResult:
+        """Handle a DHCP sighting: follow a known hub or offer a new one."""
+        host = discovery_info.ip
+        mac = dr.format_mac(discovery_info.macaddress)
+
+        registry = dr.async_get(self.hass)
+        device = registry.async_get_device(
+            connections={(dr.CONNECTION_NETWORK_MAC, mac)}
+        )
+        if device is not None:
+            for entry in self._async_current_entries(include_ignore=False):
+                if entry.entry_id in device.config_entries:
+                    # Known hub: keep the stored host in sync with its lease
+                    # (the entry is only reloaded if the host actually changed).
+                    return self.async_update_reload_and_abort(
+                        entry,
+                        data_updates={CONF_HOST: host},
+                        reason="already_configured",
+                        reload_even_if_entry_is_unchanged=False,
+                    )
+
+        self._async_abort_entries_match({CONF_HOST: host})
+        self._discovered_host = host
+        self.context["title_placeholders"] = {"host": host}
+        return await self.async_step_dhcp_confirm()
+
+    async def async_step_dhcp_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask only for credentials of a hub that was found via DHCP."""
+        errors: dict[str, str] = {}
+        host = self._discovered_host
+        if host is None:
+            return self.async_abort(reason="cannot_connect")
+
+        if user_input is not None:
+            credentials = Credentials(
+                user_input[CONF_USERNAME], user_input[CONF_PASSWORD]
+            )
+            device = None
+            try:
+                device = await Discover.discover_single(
+                    host,
+                    credentials=credentials,
+                    discovery_timeout=DISCOVERY_TIMEOUT,
+                    timeout=CONNECT_TIMEOUT,
+                )
+                await device.update()
+                if device.device_type is not Device.Type.Hub:
+                    return self.async_abort(reason="not_a_hub")
+                return await self._async_create_entry(device, credentials)
+            except AuthenticationError:
+                errors["base"] = "invalid_auth"
+            except (KasaException, KasaTimeoutError):
+                errors["base"] = "cannot_connect"
+            finally:
+                await _async_disconnect_devices([device] if device is not None else [])
+
+        return self.async_show_form(
+            step_id="dhcp_confirm",
+            data_schema=STEP_AUTH_SCHEMA,
+            description_placeholders={"host": host},
+            errors=errors,
+        )
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None

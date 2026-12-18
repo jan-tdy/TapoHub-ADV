@@ -122,8 +122,11 @@ This cuts both ways:
   30 seconds).
 - **Re-authentication:** if your TP-Link account password changes, Home
   Assistant will prompt you to re-enter credentials.
-- **IP address changes:** use the integration's "Reconfigure" option if the
-  hub's IP address changes (DHCP reservations are recommended).
+- **IP address changes:** Home Assistant's DHCP discovery notices when the
+  hub gets a new IP address and updates the stored host automatically (it
+  also offers newly seen hubs for setup). If the hub is on a different
+  subnet or DHCP discovery is unavailable, use the integration's
+  "Reconfigure" option; DHCP reservations are still recommended.
 
 ## Migrating from the `tplink` integration
 
